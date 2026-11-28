@@ -63,7 +63,7 @@ export function layawayContractModel(sale, now = new Date()) {
   const clauses = [
     ['PRIMERA. OBJETO.', 'LA EMPRESA se compromete a reservar a nombre de EL CLIENTE el producto descrito en este contrato, y a entregárselo una vez que EL CLIENTE haya pagado la totalidad del precio en los términos aquí establecidos. Mientras dure el apartado, el producto no será vendido a terceros.'],
     ['SEGUNDA. PRECIO.', `El precio total del producto es de ${usdToWords(schedule.totalUsd)} (${usd(schedule.totalUsd)}), pagaderos en bolívares a la tasa oficial publicada por el Banco Central de Venezuela (BCV) vigente el día de cada pago. El precio pactado no está sujeto a negociación ni a modificación durante la vigencia del apartado.`],
-    ['TERCERA. FORMA DE PAGO.', `EL CLIENTE pagará el precio de la siguiente manera: (a) una inicial de ${usd(lay.downPaymentUsd)} al momento de firmar este contrato; y (b) ${countWords(lay.installments)} cuota${lay.installments > 1 ? 's' : ''} ${periodLabel(lay.everyDays)} de ${usd(cuota)}${lay.installments > 1 ? ' cada una' : ''}, según el cronograma de pagos incluido en este documento. EL CLIENTE podrá adelantar cuotas o pagar el saldo total en cualquier momento, sin penalidad. Si EL CLIENTE abona un monto mayor o menor al de una cuota, el saldo restante se redistribuye en partes iguales entre las cuotas pendientes, según se refleja en el cronograma.`],
+    ['TERCERA. FORMA DE PAGO.', `EL CLIENTE pagará el precio de la siguiente manera: (a) una inicial de ${usd(lay.downPaymentUsd)} al momento de firmar este contrato; y (b) ${countWords(lay.installments)} cuota${lay.installments > 1 ? 's' : ''} ${periodLabel(lay.everyDays)} de ${usd(cuota)}${lay.installments > 1 ? ' cada una' : ''}, según el cronograma de pagos incluido en este documento. EL CLIENTE podrá adelantar cuotas o pagar el saldo total en cualquier momento, sin penalidad. Los abonos se imputan a la cuota pendiente más antigua hasta cubrirla; si un abono excede el saldo de esa cuota, el excedente se aplica a las siguientes en ese mismo orden. La cuota cuyo plazo ya venció conserva su monto pactado hasta que sea pagada.`],
     ['CUARTA. PLAZO MÁXIMO.', `EL CLIENTE dispone de un plazo máximo de ${countWords(lay.deadlineDays)} días continuos contados a partir de la fecha de firma de este contrato para completar el pago total del precio.`],
     ['QUINTA. ENTREGA.', 'El producto será entregado a EL CLIENTE una vez completado y verificado el pago total del precio. EL CLIENTE recibirá el producto nuevo, en su empaque original, y deberá revisarlo al momento de la entrega. La propiedad del producto se transfiere a EL CLIENTE con el pago total y la entrega.'],
     ['SEXTA. INCUMPLIMIENTO Y DEVOLUCIÓN.', `Si al vencer el plazo de ${countWords(lay.deadlineDays)} días EL CLIENTE no ha completado el pago total, el presente contrato quedará resuelto de pleno derecho, el producto quedará liberado y LA EMPRESA devolverá a EL CLIENTE el monto total abonado, descontando una penalidad equivalente al ${num2.format(lay.penaltyPct).replace(',00', '')} % del monto de la inicial, es decir, ${usd(schedule.penaltyUsd)}. La devolución se hará en bolívares a la tasa oficial del BCV vigente el día del reintegro, dentro de los cinco (5) días hábiles siguientes al vencimiento del plazo. Esta misma penalidad se aplicará si EL CLIENTE decide voluntariamente desistir del apartado antes de completar el pago.`],
@@ -73,13 +73,15 @@ export function layawayContractModel(sale, now = new Date()) {
     ['DÉCIMA. DOMICILIO.', `Para todos los efectos derivados de este contrato, las partes eligen como domicilio especial la ciudad de ${COMPANY.city}, estado Falcón.`],
   ]
 
-  const STATUS = { PAGADA: 'Pagada', PARCIAL: 'Parcial', SIN_PAGO: 'Sin pago', PENDIENTE: '' }
+  // SIN_PAGO ya no lo emite el cronograma; se deja por si un caller viejo lo manda.
+  const STATUS = { PAGADA: 'Pagada', PARCIAL: 'Parcial', VENCIDA: 'Vencida', SIN_PAGO: 'Sin pago', PENDIENTE: '' }
+  const statusLabel = (r) => (r.status === 'PARCIAL' && r.overdue ? 'Parcial (vencida)' : STATUS[r.status] ?? '')
   const scheduleRows = schedule.rows.map((r, i) => [
     r.label,
     `${i === 0 ? 'Al firmar' : `Día ${i * lay.everyDays}`}  ${fmtDate(r.dueAt)}`,
     num2.format(r.expectedUsd),
     r.payments.map(paymentLine).join('\n'),
-    [r.payments.map((p) => p.note).filter(Boolean).join('\n'), STATUS[r.status]].filter(Boolean).join('\n'),
+    [r.payments.map((p) => p.note).filter(Boolean).join('\n'), statusLabel(r)].filter(Boolean).join('\n'),
   ])
   scheduleRows.push([
     'TOTAL',
