@@ -5,6 +5,7 @@ import productsRoutes from './products.routes.js'
 import stockRoutes from './stock.routes.js'
 import customersRoutes from './customers.routes.js'
 import salesRoutes from './sales.routes.js'
+import tagsRoutes from './tags.routes.js'
 import metricsRoutes from './metrics.routes.js'
 import reportsRoutes from './reports.routes.js'
 import whatsappRoutes from './whatsapp.routes.js'
@@ -26,6 +27,7 @@ export async function registerRoutes(app, sockBaileys) {
   await app.register(stockRoutes)
   await app.register(customersRoutes)
   await app.register(salesRoutes)
+  await app.register(tagsRoutes)
   await app.register(metricsRoutes)
   await app.register(reportsRoutes)
   await app.register(whatsappRoutes)

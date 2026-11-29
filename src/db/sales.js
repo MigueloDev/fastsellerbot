@@ -13,6 +13,8 @@ import { pickTierPrice, qtyByProduct } from '../sales/pricing.js'
 import { saleProfitOf } from '../sales/profit.js'
 import { chargesTotals, normalizeCharge, normalizeDelivery } from '../sales/charges.js'
 import { layawaySchedule, layawayTermsError, normalizeLayaway } from '../sales/layaway.js'
+import { layawayDueItems } from '../sales/layawayDue.js'
+import { saleTagFilter, tagIdsFromCsv } from '../sales/tags.js'
 import { readRate } from '../rates/store.js'
 import { paymentStatesWhere } from '../sales/paymentState.js'
 import { getRateById, listRatesUpTo } from './rates.js'
@@ -45,6 +47,7 @@ const SALE_INCLUDE = {
   charges: { orderBy: { createdAt: 'asc' } },
   payments: { orderBy: { paidAt: 'asc' } },
   layaway: true,
+  saleTags: { include: { tag: { select: { id: true, name: true, color: true } } } },
 }
 
 function toNum(v) {
@@ -62,10 +65,14 @@ function serializeSale(row) {
     unitCostUsd: it.unitCostUsd != null ? toNum(it.unitCostUsd) : null,
     subtotalUsd: toNum(it.subtotalUsd),
   }))
-  const { evidencePath, ...rowWithoutEvidence } = row
+  const { evidencePath, saleTags, ...rowWithoutEvidence } = row
   const base = {
     ...rowWithoutEvidence,
     hasEvidence: Boolean(evidencePath),
+    tags: (saleTags ?? [])
+      .filter((st) => st?.tag)
+      .map((st) => ({ id: st.tag.id, name: st.tag.name, color: st.tag.color ?? null }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'es')),
     totalUsd: toNum(row.totalUsd),
     deliveryLat: row.deliveryLat != null ? toNum(row.deliveryLat) : null,
     deliveryLng: row.deliveryLng != null ? toNum(row.deliveryLng) : null,
@@ -872,7 +879,7 @@ export function csvIn(csv, allowed) {
 }
 
 /**
- * @param {{ status?: string, delivery?: string, deliveryType?: string, customerId?: string, sellerId?: string, from?: string, to?: string, limit?: number, offset?: number }} filters
+ * @param {{ status?: string, delivery?: string, deliveryType?: string, customerId?: string, sellerId?: string, tagId?: string, from?: string, to?: string, limit?: number, offset?: number }} filters
  */
 export async function listSales({
   status,
@@ -880,6 +887,7 @@ export async function listSales({
   deliveryType,
   customerId,
   sellerId,
+  tagId,
   from,
   to,
   limit = 50,
@@ -896,6 +904,8 @@ export async function listSales({
   if (deliveryTypeIn) where.deliveryType = deliveryTypeIn
   if (customerId) where.customerId = customerId
   if (sellerId) where.sellerId = sellerId
+  const tags = saleTagFilter(tagIdsFromCsv(tagId))
+  if (tags) where.saleTags = tags
   if (from || to) {
     where.createdAt = {}
     if (from) where.createdAt.gte = new Date(from)
@@ -919,6 +929,45 @@ export async function listSales({
     limit: take,
     offset: skip,
   }
+}
+
+const LAYAWAY_DUE_INCLUDE = {
+  customer: { select: { id: true, name: true, phone: true } },
+  seller: { select: { id: true, name: true } },
+  layaway: true,
+  payments: { orderBy: { paidAt: 'asc' } },
+}
+
+/**
+ * Cuotas de apartados abiertos, vencidas o por vencer. sellerId acota al vendedor.
+ * ponytail: carga todos los abiertos y filtra en memoria; el vencimiento no está en SQL.
+ * Si pasan de ~1k apartados abiertos, persistir la próxima cuota y filtrar ahí.
+ */
+export async function listLayawayDue({ sellerId, withinDays, now } = {}) {
+  const where = { status: 'PENDIENTE', layaway: { isNot: null } }
+  if (sellerId) where.sellerId = sellerId
+  const rows = await prisma.sale.findMany({ where, include: LAYAWAY_DUE_INCLUDE })
+  const sales = rows.map((row) => ({
+    id: row.id,
+    status: row.status,
+    sellerId: row.sellerId,
+    totalUsd: toNum(row.totalUsd),
+    customer: row.customer,
+    seller: row.seller,
+    layaway: row.layaway && {
+      ...row.layaway,
+      downPaymentUsd: toNum(row.layaway.downPaymentUsd),
+      penaltyPct: toNum(row.layaway.penaltyPct),
+    },
+    payments: row.payments.map((p) => ({
+      amountUsd: toNum(p.amountUsd),
+      amount: toNum(p.amount),
+      paidAt: p.paidAt,
+      currency: p.currency,
+      method: p.method,
+    })),
+  }))
+  return layawayDueItems(sales, { withinDays, now, sellerId })
 }
 
 /** Ventas PENDIENTE ordenadas por antigüedad (deuda vieja primero). */

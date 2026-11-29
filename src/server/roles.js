@@ -5,6 +5,8 @@ const SELLER_EXACT = new Set([
   'GET /customers',
   'POST /customers',
   'GET /sales',
+  'GET /sales/layaway-due',
+  'GET /tags',
   'POST /sales',
   'GET /me',
   'GET /mobile/bootstrap',
@@ -24,6 +26,9 @@ const SELLER_PATTERNS = [
   { method: 'PATCH', re: /^\/sales\/[^/]+\/delivery$/ },
   { method: 'GET', re: /^\/sales\/[^/]+\/contract\.pdf$/ },
   { method: 'POST', re: /^\/sales\/[^/]+\/contract-link$/ },
+  { method: 'PUT', re: /^\/sales\/[^/]+\/tags$/ },
+  { method: 'GET', re: /^\/sales\/[^/]+\/receipt\.pdf$/ },
+  { method: 'GET', re: /^\/sales\/[^/]+\/receipt-link$/ },
 ]
 
 /**

@@ -19,6 +19,8 @@ export default async function reportsRoutes(app) {
           // CSV de PaymentMethod / ids de CashAccount (pagos de la venta).
           method: { type: 'string' },
           accountId: { type: 'string' },
+          // CSV de ids: la venta tiene cualquiera de esas etiquetas.
+          tagId: { type: 'string' },
         },
       },
     },
