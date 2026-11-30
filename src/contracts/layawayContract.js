@@ -1,5 +1,5 @@
 import PDFDocument from 'pdfkit'
-import { layawayContractModel } from './layawayContractModel.js'
+import { layawayContractModel, layawayReceiptModel } from './layawayContractModel.js'
 
 const MARGIN = 50
 const BODY = 9.5
@@ -70,6 +70,66 @@ export function renderLayawayContract(sale) {
   signature(doc, MARGIN + half + 30, y, half, ['EL CLIENTE', `Nombre: ${m.clientName || '______________________'}`, `C.I.: ${m.clientCedula || '______________________'}`, 'Huella:'])
   doc.rect(MARGIN + half + 30, y + 75, 60, 70).stroke()
 
+  doc.end()
+  return done
+}
+
+/**
+ * Recibo resumido del apartado en PDF: pagos hechos y cuotas que faltan.
+ * @param {object} sale venta serializada (findSale)
+ * @returns {Promise<Buffer>}
+ */
+export function renderLayawayReceipt(sale) {
+  const m = layawayReceiptModel(sale)
+  const doc = new PDFDocument({ size: 'LETTER', margin: MARGIN, info: { Title: `Recibo de apartado N° ${m.number}` } })
+  const chunks = []
+  doc.on('data', (c) => chunks.push(c))
+  const done = new Promise((resolve, reject) => {
+    doc.on('end', () => resolve(Buffer.concat(chunks)))
+    doc.on('error', reject)
+  })
+  const width = doc.page.width - MARGIN * 2
+
+  doc.font('Helvetica-Bold').fontSize(13).text(m.company.name, { align: 'center' })
+  doc.font('Helvetica').fontSize(8.5).text(`RIF: ${m.company.rif}`, { align: 'center' })
+  doc.moveDown(0.8)
+  doc.font('Helvetica-Bold').fontSize(12).text('RECIBO DE PAGO — APARTADO', { align: 'center' })
+  doc.font('Helvetica').fontSize(BODY).text(`Contrato N° ${m.number} · Emitido el ${m.issuedAt}`, { align: 'center' })
+  doc.moveDown(0.8)
+  for (const [label, value] of m.customer) {
+    doc.font('Helvetica-Bold').text(`${label} `, { continued: true }).font('Helvetica').text(value)
+  }
+
+  doc.moveDown(0.8).font('Helvetica-Bold').fontSize(10.5).text('PAGOS REALIZADOS', MARGIN, doc.y, { width })
+  doc.moveDown(0.3)
+  const payCols = [0.13, 0.17, 0.3, 0.12, 0.28].map((f) => f * width)
+  drawRow(doc, payCols, m.paymentsHeader, { bold: true, fill: '#eeeeee' })
+  if (m.paymentRows.length === 0) drawRow(doc, [width], ['Sin pagos registrados'])
+  for (const row of m.paymentRows) drawRow(doc, payCols, row)
+
+  doc.moveDown(0.6)
+  for (const [label, value] of m.totals) {
+    doc.font('Helvetica-Bold').fontSize(BODY).text(`${label} `, MARGIN, doc.y, { continued: true }).font('Helvetica').text(value)
+  }
+
+  doc.moveDown(0.8)
+  if (m.settled) {
+    doc.font('Helvetica-Bold').fontSize(11).fillColor('#15803d')
+      .text('APARTADO PAGADO EN SU TOTALIDAD', MARGIN, doc.y, { width, align: 'center' }).fillColor('black')
+  } else {
+    doc.font('Helvetica-Bold').fontSize(10.5).text('CUOTAS PENDIENTES', MARGIN, doc.y, { width })
+    doc.moveDown(0.3)
+    const pendCols = [0.34, 0.33, 0.33].map((f) => f * width)
+    drawRow(doc, pendCols, m.pendingHeader, { bold: true, fill: '#eeeeee' })
+    for (const row of m.pendingRows) drawRow(doc, pendCols, row)
+    if (m.next) doc.moveDown(0.5).font('Helvetica-Bold').fontSize(BODY).text(m.next, MARGIN, doc.y, { width })
+    if (m.overdue) {
+      doc.moveDown(0.3).font('Helvetica-Bold').fillColor('#b91c1c')
+        .text('Plazo vencido: aplica la cláusula SEXTA del contrato.', { width }).fillColor('black')
+    }
+  }
+
+  doc.moveDown(0.8).font('Helvetica').fontSize(8).text(m.note, MARGIN, doc.y, { width })
   doc.end()
   return done
 }

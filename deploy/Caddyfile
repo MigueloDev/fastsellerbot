@@ -1,0 +1,8 @@
+{
+	email {$ACME_EMAIL}
+}
+
+{$BOT_DOMAIN} {
+	encode gzip
+	reverse_proxy bot:3600
+}

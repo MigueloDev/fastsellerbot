@@ -1,5 +1,7 @@
 import { intToWords, usdToWords } from '../lib/numberToWords.js'
 import { layawaySchedule } from '../sales/layaway.js'
+import { PAYMENT_METHODS } from '../sales/paymentMethods.js'
+import { PAYMENT_TOLERANCE } from '../sales/balance.js'
 
 // Texto del contrato: "estático", se cambia aquí en código.
 export const COMPANY = {
@@ -110,5 +112,52 @@ export function layawayContractModel(sale, now = new Date()) {
     clientName: c.name ?? '',
     clientCedula: c.cedula ?? '',
     overdue: schedule.overdue,
+  }
+}
+
+/**
+ * Recibo resumido del apartado: pagos hechos + cuotas que faltan, con los pagos actuales.
+ * Se regenera en cada descarga, así que siempre refleja el último pago.
+ * @param {object} sale venta serializada (con customer, items, payments, layaway)
+ * @param {Date} [now]
+ */
+export function layawayReceiptModel(sale, now = new Date()) {
+  const lay = sale.layaway
+  const c = sale.customer
+  const schedule = layawaySchedule({ totalUsd: sale.totalUsd, layaway: lay, payments: sale.payments, now })
+  const settled = schedule.remainingUsd <= PAYMENT_TOLERANCE
+  const payments = [...sale.payments].sort((a, b) => new Date(a.paidAt) - new Date(b.paidAt))
+
+  return {
+    company: COMPANY,
+    number: String(lay.number).padStart(5, '0'),
+    issuedAt: fmtDate(now),
+    customer: [
+      ['Cliente:', c.name ?? `${c.firstName ?? ''} ${c.lastName ?? ''}`.trim()],
+      ['Cédula:', c.cedula ?? ''],
+      ['Producto:', sale.items.map((it) => [it.product?.name, it.variant?.name].filter(Boolean).join(' ')
+        + (it.quantity > 1 ? ` × ${it.quantity}` : '')).join('; ')],
+    ],
+    paymentsHeader: ['Fecha', 'Método', 'Monto pagado / Tasa BCV', 'USD', 'Referencia'],
+    paymentRows: payments.map((p) => [
+      fmtDate(p.paidAt),
+      PAYMENT_METHODS[p.method]?.label ?? p.method,
+      p.currency === 'BS' ? `${bs(p.amount)} / ${p.rateUsed != null ? num2.format(p.rateUsed) : '—'}` : usd(p.amount),
+      num2.format(p.amountUsd),
+      p.note ?? '',
+    ]),
+    pendingHeader: ['Pago', 'Fecha límite', 'Por pagar (USD)'],
+    pendingRows: schedule.rows
+      .filter((r) => r.status !== 'PAGADA')
+      .map((r) => [r.label, fmtDate(r.dueAt), num2.format(Math.max(0, r.expectedUsd - r.paidUsd))]),
+    totals: [
+      ['Precio total:', usd(schedule.totalUsd)],
+      ['Total abonado:', usd(schedule.paidUsd)],
+      ['Saldo pendiente:', usd(schedule.remainingUsd)],
+    ],
+    next: schedule.next && `Próximo pago: ${schedule.next.label} de ${usd(schedule.next.amountUsd)} antes del ${fmtDate(schedule.next.dueAt)}.`,
+    settled,
+    overdue: schedule.overdue,
+    note: `Montos en dólares pagaderos en bolívares a la tasa oficial del BCV del día de cada pago. Plazo máximo: ${fmtDate(schedule.deadlineAt)}.`,
   }
 }

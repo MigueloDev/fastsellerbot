@@ -23,6 +23,7 @@ const SELLER_PATTERNS = [
   { method: 'GET', re: /^\/sales\/[^/]+\/evidence-url$/ },
   { method: 'PATCH', re: /^\/sales\/[^/]+\/delivery$/ },
   { method: 'GET', re: /^\/sales\/[^/]+\/contract\.pdf$/ },
+  { method: 'GET', re: /^\/sales\/[^/]+\/layaway-receipt\.pdf$/ },
   { method: 'POST', re: /^\/sales\/[^/]+\/contract-link$/ },
 ]
 

@@ -34,7 +34,7 @@ import {
   uploadSaleEvidence,
 } from '../../storage/receipts.js'
 import { ownsSale, redactSaleForSeller } from '../roles.js'
-import { renderLayawayContract } from '../../contracts/layawayContract.js'
+import { renderLayawayContract, renderLayawayReceipt } from '../../contracts/layawayContract.js'
 import { signContractToken, verifyContractToken } from '../../contracts/linkToken.js'
 
 function isSeller(request) {
@@ -439,9 +439,15 @@ export async function receivables(request, reply) {
 
 // --- Contrato de apartado (PDF armado al vuelo con los pagos actuales) ---
 
-async function sendContract(reply, sale, disposition) {
-  const pdf = await renderLayawayContract(sale)
-  const filename = `contrato-apartado-${String(sale.layaway.number).padStart(5, '0')}.pdf`
+const LAYAWAY_DOCS = {
+  contract: { render: renderLayawayContract, prefix: 'contrato-apartado' },
+  receipt: { render: renderLayawayReceipt, prefix: 'recibo-apartado' },
+}
+
+async function sendContract(reply, sale, disposition, kind = 'contract') {
+  const { render, prefix } = LAYAWAY_DOCS[kind]
+  const pdf = await render(sale)
+  const filename = `${prefix}-${String(sale.layaway.number).padStart(5, '0')}.pdf`
   reply
     .type('application/pdf')
     .header('Content-Disposition', `${disposition}; filename="${filename}"`)
@@ -464,13 +470,18 @@ export async function contractPdf(request, reply) {
   if (sale) await sendContract(reply, sale, 'attachment')
 }
 
+export async function layawayReceiptPdf(request, reply) {
+  const sale = await findLayawaySale(request, reply)
+  if (sale) await sendContract(reply, sale, 'attachment', 'receipt')
+}
+
 /** Enlace público nuevo en cada llamada (token firmado con expiración). */
 export async function contractLink(request, reply) {
   const sale = await findLayawaySale(request, reply)
   if (!sale) return
   const { token, expiresAt } = signContractToken(sale.id)
   const base = (process.env.PUBLIC_API_URL || `${request.protocol}://${request.headers.host}`).replace(/\/$/, '')
-  return { url: `${base}/public/contracts/${token}`, expiresAt }
+  return { url: `${base}/public/contracts/${token}`, receiptUrl: `${base}/public/contracts/${token}/receipt`, expiresAt }
 }
 
 /** Público (sin Clerk): solo el token firmado autoriza. Errores genéricos. */
@@ -481,5 +492,5 @@ export async function publicContract(request, reply) {
     reply.status(403).send({ error: 'Enlace inválido o expirado' })
     return
   }
-  await sendContract(reply, sale, 'inline')
+  await sendContract(reply, sale, 'inline', request.routeOptions.url.endsWith('/receipt') ? 'receipt' : 'contract')
 }

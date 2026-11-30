@@ -138,9 +138,12 @@ export default async function salesRoutes(app) {
 
   app.get('/sales/:id/contract.pdf', sales.contractPdf)
   app.post('/sales/:id/contract-link', sales.contractLink)
-  app.get('/public/contracts/:token', {
+  app.get('/sales/:id/layaway-receipt.pdf', sales.layawayReceiptPdf)
+  const publicDocOpts = {
     schema: { params: { type: 'object', properties: { token: { type: 'string', maxLength: 512 } } } },
-  }, sales.publicContract)
+  }
+  app.get('/public/contracts/:token', publicDocOpts, sales.publicContract)
+  app.get('/public/contracts/:token/receipt', publicDocOpts, sales.publicContract)
 
   app.post('/sales/:id/payments', {
     // Base64 receipts can be multi-MB; Fastify default body limit is 1 MiB.

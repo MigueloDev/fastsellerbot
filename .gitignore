@@ -4,3 +4,6 @@ dist/
 node_modules
 /src/generated
 .pnpm-store
+# Servicio local de leads: sesión de WhatsApp y datos personales
+scripts/leads/.auth/
+scripts/leads/data/
