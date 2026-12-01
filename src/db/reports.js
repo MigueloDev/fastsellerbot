@@ -308,22 +308,43 @@ function summarizeByProduct(sales) {
  * @param {{ from?: Date, to?: Date, method?: string }} filters
  */
 export async function getPaymentsReport({ from, to, method } = {}) {
-  /** @type {any} */
-  const where = {
-    sale: { status: { not: 'ANULADA' } },
-    ...dateWhere({ from, to }, 'paidAt'),
-  }
   const methodIn = csvIn(method, PAYMENT_METHOD_KEYS)
-  if (methodIn) where.method = methodIn
-
-  const rows = await prisma.payment.findMany({
-    where,
-    include: {
-      sale: { select: { id: true, customer: { select: { name: true, cedula: true } } } },
-      account: { select: { alias: true } },
-    },
-    orderBy: { paidAt: 'desc' },
-  })
+  const paymentWhere = {
+    ...dateWhere({ from, to }, 'paidAt'),
+    ...(methodIn ? { method: methodIn } : {}),
+  }
+  const activeSale = { status: { not: 'ANULADA' } }
+  // El período corresponde al cobro. Una compra posterior puede convertir esos Bs.
+  // La atribución registrada corresponde a la venta completa.
+  const allocationWhere = {
+    sale: { ...activeSale, payments: { some: { ...paymentWhere, currency: 'BS' } } },
+  }
+  const [rows, purchaseRows] = await prisma.$transaction([
+    prisma.payment.findMany({
+      where: { ...paymentWhere, sale: activeSale },
+      include: {
+        sale: { select: { customer: { select: { name: true, cedula: true } } } },
+        account: { select: { alias: true } },
+      },
+      orderBy: [{ paidAt: 'desc' }, { id: 'desc' }],
+    }),
+    prisma.currencyPurchase.findMany({
+      where: { allocations: { some: allocationWhere } },
+      select: {
+        id: true,
+        purchasedAt: true,
+        binanceRate: true,
+        bsSpent: true,
+        usdtReceived: true,
+        allocations: {
+          where: allocationWhere,
+          select: { saleId: true, bsSpent: true, usdtReceived: true },
+          orderBy: { saleId: 'asc' },
+        },
+      },
+      orderBy: [{ purchasedAt: 'desc' }, { id: 'desc' }],
+    }),
+  ], { isolationLevel: 'RepeatableRead' })
 
   const payments = rows.map((p) => ({
     id: p.id,
@@ -349,6 +370,18 @@ export async function getPaymentsReport({ from, to, method } = {}) {
     },
     byMethod: summarizeByMethod(payments),
     payments,
+    purchases: purchaseRows.map((purchase) => ({
+      id: purchase.id,
+      purchasedAt: purchase.purchasedAt,
+      binanceRate: toNum(purchase.binanceRate),
+      bsSpent: toNum(purchase.bsSpent),
+      usdtReceived: toNum(purchase.usdtReceived),
+      allocations: purchase.allocations.map((a) => ({
+        saleId: a.saleId,
+        bsSpent: toNum(a.bsSpent),
+        usdtReceived: toNum(a.usdtReceived),
+      })),
+    })),
   }
 }
 
