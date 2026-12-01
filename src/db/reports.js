@@ -1,5 +1,6 @@
 import { prisma } from './client.js'
 import { csvIn } from './sales.js'
+import { saleTagFilter, tagIdsFromCsv } from '../sales/tags.js'
 import { balanceUsdOf, round2 } from '../sales/balance.js'
 import { paymentStateOf } from '../sales/paymentState.js'
 import { fxAvailability, expectedUsdt } from '../sales/profit.js'
@@ -57,7 +58,7 @@ function dateWhere({ from, to }, field = 'createdAt') {
  * Con esos filtros, cada venta y los totales traen `collectedFilteredUsd`
  * (solo pagos que cumplen el filtro); sin filtro es `null`.
  *
- * @param {{ from?: Date, to?: Date, status?: string, delivery?: string, deliveryType?: string, customerId?: string, paymentState?: string, method?: string, accountId?: string }} filters
+ * @param {{ from?: Date, to?: Date, status?: string, delivery?: string, deliveryType?: string, customerId?: string, paymentState?: string, method?: string, accountId?: string, tagId?: string }} filters
  */
 export async function getSalesReport({
   from,
@@ -69,6 +70,7 @@ export async function getSalesReport({
   paymentState,
   method,
   accountId,
+  tagId,
 } = {}) {
   /** @type {any} */
   const where = { ...dateWhere({ from, to }) }
@@ -89,6 +91,8 @@ export async function getSalesReport({
   if (deliveryIn) where.deliveryStatus = deliveryIn
   if (deliveryType) where.deliveryType = deliveryType
   if (customerId) where.customerId = customerId
+  const tags = saleTagFilter(tagIdsFromCsv(tagId))
+  if (tags) where.saleTags = tags
 
   const [rows, collectedAgg, bsRate] = await Promise.all([
     prisma.sale.findMany({

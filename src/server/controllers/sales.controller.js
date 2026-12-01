@@ -17,9 +17,11 @@ import {
   findSaleEvidence,
   setSaleEvidencePath,
   listSales,
+  listLayawayDue,
   listReceivables,
   SaleError,
 } from '../../db/sales.js'
+import { setSaleTags } from '../../db/tags.js'
 import { StockError } from '../../db/stock.js'
 import { CashError } from '../../cash/movement.js'
 import { findOrCreate } from '../../db/idempotency.js'
@@ -35,6 +37,7 @@ import {
 } from '../../storage/receipts.js'
 import { ownsSale, redactSaleForSeller } from '../roles.js'
 import { renderLayawayContract } from '../../contracts/layawayContract.js'
+import { renderSaleReceipt } from '../../contracts/saleReceipt.js'
 import { signContractToken, verifyContractToken } from '../../contracts/linkToken.js'
 
 function isSeller(request) {
@@ -63,6 +66,10 @@ async function sellerOwns(request, reply, saleId) {
 
 function agentNameOf(request) {
   return request.user?.name ?? 'Agente'
+}
+
+function publicBase(request) {
+  return (process.env.PUBLIC_API_URL || `${request.protocol}://${request.headers.host}`).replace(/\/$/, '')
 }
 
 function handleError(err, reply) {
@@ -96,7 +103,7 @@ export async function saleResponse(sale) {
 
 export async function list(request, reply) {
   try {
-    const { status, delivery, deliveryType, customerId, from, to, limit, offset } = request.query ?? {}
+    const { status, delivery, deliveryType, customerId, tagId, from, to, limit, offset } = request.query ?? {}
     // Clamp: evita page sizes ilimitados (resource-exhaustion).
     const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 200)
     const safeOffset = Math.max(Number(offset) || 0, 0)
@@ -106,6 +113,7 @@ export async function list(request, reply) {
       deliveryType,
       customerId,
       sellerId: isSeller(request) ? request.user.staffId : undefined,
+      tagId,
       from,
       to,
       limit: safeLimit,
@@ -469,8 +477,72 @@ export async function contractLink(request, reply) {
   const sale = await findLayawaySale(request, reply)
   if (!sale) return
   const { token, expiresAt } = signContractToken(sale.id)
-  const base = (process.env.PUBLIC_API_URL || `${request.protocol}://${request.headers.host}`).replace(/\/$/, '')
-  return { url: `${base}/public/contracts/${token}`, expiresAt }
+  return { url: `${publicBase(request)}/public/contracts/${token}`, expiresAt }
+}
+
+export async function layawayDue(request, reply) {
+  try {
+    const sellerId = isSeller(request) ? request.user?.staffId : undefined
+    return await listLayawayDue({ sellerId, withinDays: request.query?.withinDays })
+  } catch (err) {
+    if (handleError(err, reply)) return
+    throw err
+  }
+}
+
+export async function setTags(request, reply) {
+  try {
+    if (!(await sellerOwns(request, reply, request.params.id))) return
+    const sale = await setSaleTags(request.params.id, request.body.tagIds)
+    return await present(request, sale)
+  } catch (err) {
+    if (handleError(err, reply)) return
+    throw err
+  }
+}
+
+async function sendReceipt(reply, sale, disposition) {
+  const pdf = await renderSaleReceipt(sale)
+  const filename = `comprobante-${sale.layaway ? String(sale.layaway.number).padStart(5, '0') : sale.id}.pdf`
+  reply
+    .type('application/pdf')
+    .header('Content-Disposition', `${disposition}; filename="${filename}"`)
+    .header('Cache-Control', 'no-store')
+    .send(pdf)
+}
+
+async function findReceiptSale(request, reply) {
+  if (!(await sellerOwns(request, reply, request.params.id))) return null
+  const sale = await findSale(request.params.id)
+  if (!sale || sale.status === 'ANULADA') {
+    reply.status(404).send({ error: sale ? 'Venta anulada' : 'Venta no encontrada' })
+    return null
+  }
+  return sale
+}
+
+export async function receiptPdf(request, reply) {
+  const sale = await findReceiptSale(request, reply)
+  if (sale) await sendReceipt(reply, sale, 'attachment')
+}
+
+/** Enlace público. Misma firma y TTL que el contrato; el body es solo `{ url }`. */
+export async function receiptLink(request, reply) {
+  const sale = await findReceiptSale(request, reply)
+  if (!sale) return
+  const { token } = signContractToken(sale.id)
+  return { url: `${publicBase(request)}/public/receipts/${token}` }
+}
+
+/** Público (sin Clerk): solo el token firmado autoriza. Errores genéricos. */
+export async function publicReceipt(request, reply) {
+  const saleId = verifyContractToken(request.params.token)
+  const sale = saleId ? await findSale(saleId) : null
+  if (!sale || sale.status === 'ANULADA') {
+    reply.status(403).send({ error: 'Enlace inválido o expirado' })
+    return
+  }
+  await sendReceipt(reply, sale, 'inline')
 }
 
 /** Público (sin Clerk): solo el token firmado autoriza. Errores genéricos. */

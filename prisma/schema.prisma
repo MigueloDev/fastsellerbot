@@ -295,6 +295,7 @@ model Sale {
   movements                   StockMovement[]
   currencyPurchaseAllocations CurrencyPurchaseAllocation[]
   layaway                     SaleLayaway?
+  saleTags                    SaleTag[]
 
   @@index([status, createdAt(sort: Desc)])
   @@index([deliveryStatus])
@@ -318,6 +319,31 @@ model SaleLayaway {
   sale           Sale     @relation(fields: [saleId], references: [id], onDelete: Cascade)
 
   @@map("sale_layaways")
+}
+
+model Tag {
+  id        String    @id @default(cuid())
+  name      String
+  // lower(trim(name)). Unicidad sin distinguir mayúsculas; el API no lo expone.
+  nameKey   String    @unique @map("name_key")
+  color     String?
+  active    Boolean   @default(true)
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  saleTags  SaleTag[]
+
+  @@map("tags")
+}
+
+model SaleTag {
+  saleId String @map("sale_id")
+  tagId  String @map("tag_id")
+  sale   Sale   @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  tag    Tag    @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([saleId, tagId])
+  @@index([tagId])
+  @@map("sale_tags")
 }
 
 model SaleItem {

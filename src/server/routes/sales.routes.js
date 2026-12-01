@@ -70,6 +70,8 @@ export default async function salesRoutes(app) {
           delivery: { type: 'string' },
           deliveryType: { type: 'string' },
           customerId: { type: 'string' },
+          // CSV de ids: la venta tiene cualquiera de esas etiquetas.
+          tagId: { type: 'string' },
           from: { type: 'string' },
           to: { type: 'string' },
           limit: { type: 'integer' },
@@ -78,6 +80,16 @@ export default async function salesRoutes(app) {
       },
     },
   }, sales.list)
+  app.get('/sales/layaway-due', {
+    schema: {
+      querystring: {
+        type: 'object',
+        properties: {
+          withinDays: { type: 'integer' },
+        },
+      },
+    },
+  }, sales.layawayDue)
   app.get('/sales/:id', sales.get)
 
   app.post('/sales', {
@@ -141,6 +153,25 @@ export default async function salesRoutes(app) {
   app.get('/public/contracts/:token', {
     schema: { params: { type: 'object', properties: { token: { type: 'string', maxLength: 512 } } } },
   }, sales.publicContract)
+
+  app.get('/sales/:id/receipt.pdf', sales.receiptPdf)
+  app.get('/sales/:id/receipt-link', sales.receiptLink)
+  app.get('/public/receipts/:token', {
+    schema: { params: { type: 'object', properties: { token: { type: 'string', maxLength: 512 } } } },
+  }, sales.publicReceipt)
+
+  app.put('/sales/:id/tags', {
+    schema: {
+      body: {
+        type: 'object',
+        required: ['tagIds'],
+        additionalProperties: false,
+        properties: {
+          tagIds: { type: 'array', items: { type: 'string', minLength: 1 } },
+        },
+      },
+    },
+  }, sales.setTags)
 
   app.post('/sales/:id/payments', {
     // Base64 receipts can be multi-MB; Fastify default body limit is 1 MiB.

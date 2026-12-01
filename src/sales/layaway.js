@@ -216,6 +216,13 @@ export function layawayTermsError(t, totalUsd) {
 
 export const LAYAWAY_DEFAULTS = { installments: 4, everyDays: 7, deadlineDays: 30, penaltyPct: 20 }
 
+/** N° de contrato de apartado, 5 dígitos (igual que el PDF). Null si la venta no es apartado. */
+export function saleCodeOf(sale) {
+  const n = sale?.layaway?.number
+  if (n == null) return null
+  return String(n).padStart(5, '0')
+}
+
 /**
  * Normaliza `layaway` del body. null/undefined → venta normal.
  * @param {*} raw
