@@ -6,6 +6,7 @@ import { paymentStateOf } from '../sales/paymentState.js'
 import { fxAvailability, expectedUsdt } from '../sales/profit.js'
 import { chargesTotals } from '../sales/charges.js'
 import { PAYMENT_METHOD_KEYS, summarizeByMethod } from '../sales/paymentMethods.js'
+import { mapPaymentPurchases, paymentsReportWhere } from '../sales/paymentsReport.js'
 import { readRate } from '../rates/store.js'
 
 export class ReportError extends Error {
@@ -307,27 +308,39 @@ function summarizeByProduct(sales) {
 /**
  * Pagos con `paidAt` en el rango (misma convención "cobrado" que el reporte de
  * ventas: excluye ventas anuladas), agrupados por método. `method` acepta CSV
- * ("ZELLE,PAGO_MOVIL") para selección múltiple.
+ * ("ZELLE,PAGO_MOVIL") para selección múltiple. `purchases` son las compras USDT
+ * ligadas por allocation a esas ventas (un pago en Bs del filtro).
  *
  * @param {{ from?: Date, to?: Date, method?: string }} filters
  */
 export async function getPaymentsReport({ from, to, method } = {}) {
-  /** @type {any} */
-  const where = {
-    sale: { status: { not: 'ANULADA' } },
-    ...dateWhere({ from, to }, 'paidAt'),
-  }
-  const methodIn = csvIn(method, PAYMENT_METHOD_KEYS)
-  if (methodIn) where.method = methodIn
-
-  const rows = await prisma.payment.findMany({
-    where,
-    include: {
-      sale: { select: { id: true, customer: { select: { name: true, cedula: true } } } },
-      account: { select: { alias: true } },
-    },
-    orderBy: { paidAt: 'desc' },
-  })
+  const { paymentWhere, activeSale, allocationWhere } = paymentsReportWhere({ from, to, method })
+  const [rows, purchaseRows] = await prisma.$transaction([
+    prisma.payment.findMany({
+      where: { ...paymentWhere, sale: activeSale },
+      include: {
+        sale: { select: { customer: { select: { name: true, cedula: true } } } },
+        account: { select: { alias: true } },
+      },
+      orderBy: [{ paidAt: 'desc' }, { id: 'desc' }],
+    }),
+    prisma.currencyPurchase.findMany({
+      where: { allocations: { some: allocationWhere } },
+      select: {
+        id: true,
+        purchasedAt: true,
+        binanceRate: true,
+        bsSpent: true,
+        usdtReceived: true,
+        allocations: {
+          where: allocationWhere,
+          select: { saleId: true, bsSpent: true, usdtReceived: true },
+          orderBy: { saleId: 'asc' },
+        },
+      },
+      orderBy: [{ purchasedAt: 'desc' }, { id: 'desc' }],
+    }),
+  ], { isolationLevel: 'RepeatableRead' })
 
   const payments = rows.map((p) => ({
     id: p.id,
@@ -353,6 +366,7 @@ export async function getPaymentsReport({ from, to, method } = {}) {
     },
     byMethod: summarizeByMethod(payments),
     payments,
+    purchases: mapPaymentPurchases(purchaseRows),
   }
 }
 
