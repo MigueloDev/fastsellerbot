@@ -6,6 +6,7 @@ import { paymentStateOf } from '../sales/paymentState.js'
 import { fxAvailability, expectedUsdt } from '../sales/profit.js'
 import { chargesTotals } from '../sales/charges.js'
 import { PAYMENT_METHOD_KEYS, summarizeByMethod } from '../sales/paymentMethods.js'
+import { mapPaymentPurchases, paymentsReportWhere } from '../sales/paymentsReport.js'
 import { readRate } from '../rates/store.js'
 
 export class ReportError extends Error {
@@ -307,22 +308,13 @@ function summarizeByProduct(sales) {
 /**
  * Pagos con `paidAt` en el rango (misma convención "cobrado" que el reporte de
  * ventas: excluye ventas anuladas), agrupados por método. `method` acepta CSV
- * ("ZELLE,PAGO_MOVIL") para selección múltiple.
+ * ("ZELLE,PAGO_MOVIL") para selección múltiple. `purchases` son las compras USDT
+ * ligadas por allocation a esas ventas (un pago en Bs del filtro).
  *
  * @param {{ from?: Date, to?: Date, method?: string }} filters
  */
 export async function getPaymentsReport({ from, to, method } = {}) {
-  const methodIn = csvIn(method, PAYMENT_METHOD_KEYS)
-  const paymentWhere = {
-    ...dateWhere({ from, to }, 'paidAt'),
-    ...(methodIn ? { method: methodIn } : {}),
-  }
-  const activeSale = { status: { not: 'ANULADA' } }
-  // El período corresponde al cobro. Una compra posterior puede convertir esos Bs.
-  // La atribución registrada corresponde a la venta completa.
-  const allocationWhere = {
-    sale: { ...activeSale, payments: { some: { ...paymentWhere, currency: 'BS' } } },
-  }
+  const { paymentWhere, activeSale, allocationWhere } = paymentsReportWhere({ from, to, method })
   const [rows, purchaseRows] = await prisma.$transaction([
     prisma.payment.findMany({
       where: { ...paymentWhere, sale: activeSale },
@@ -374,18 +366,7 @@ export async function getPaymentsReport({ from, to, method } = {}) {
     },
     byMethod: summarizeByMethod(payments),
     payments,
-    purchases: purchaseRows.map((purchase) => ({
-      id: purchase.id,
-      purchasedAt: purchase.purchasedAt,
-      binanceRate: toNum(purchase.binanceRate),
-      bsSpent: toNum(purchase.bsSpent),
-      usdtReceived: toNum(purchase.usdtReceived),
-      allocations: purchase.allocations.map((a) => ({
-        saleId: a.saleId,
-        bsSpent: toNum(a.bsSpent),
-        usdtReceived: toNum(a.usdtReceived),
-      })),
-    })),
+    purchases: mapPaymentPurchases(purchaseRows),
   }
 }
 
