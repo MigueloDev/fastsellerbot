@@ -1,0 +1,56 @@
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: sh -c 'exec redis-server --appendonly yes --requirepass "$${REDIS_PASSWORD}"'
+    environment:
+      REDIS_PASSWORD: "${REDIS_PASSWORD:?}"
+    healthcheck:
+      test: ["CMD-SHELL", 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -qx PONG']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    volumes:
+      - redis_data:/data
+
+  bot:
+    build:
+      context: .
+      dockerfile: Dockerfile.prod
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      SERVER_PORT: "3600"
+      REDIS_HOST: redis
+      REDIS_PASSWORD: "${REDIS_PASSWORD:?}"
+      DATABASE_URL: "${DATABASE_URL:?}"
+      DIRECT_URL: "${DIRECT_URL:?}"
+      DASHBOARD_URL: "${DASHBOARD_URL:?}"
+      CLERK_SECRET_KEY: "${CLERK_SECRET_KEY:?}"
+      CLERK_JWT_KEY: "${CLERK_JWT_KEY:-}"
+      SUPABASE_URL: "${SUPABASE_URL:-}"
+      SUPABASE_SERVICE_ROLE_KEY: "${SUPABASE_SERVICE_ROLE_KEY:-}"
+      SUPABASE_PAYMENT_RECEIPTS_BUCKET: "${SUPABASE_PAYMENT_RECEIPTS_BUCKET:-payment-receipts}"
+      BCV_API_URL: "${BCV_API_URL:-}"
+      BCV_API_KEY: "${BCV_API_KEY:-}"
+      BCV_DEVICE_ID: "${BCV_DEVICE_ID:-}"
+      PUBLIC_API_URL: "${PUBLIC_API_URL:-}"
+      CONTRACT_LINK_SECRET: "${CONTRACT_LINK_SECRET:-}"
+    expose:
+      - "3600"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - fetch('http://127.0.0.1:3600/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+volumes:
+  redis_data:
