@@ -618,7 +618,7 @@ export async function addPayment(saleId, input) {
       return paid
     }
     return withPayments
-  })
+  }, { timeout: 10_000 })
 
   return serializeSale(sale)
 }
