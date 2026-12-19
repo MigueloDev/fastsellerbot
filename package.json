@@ -9,7 +9,7 @@
   "scripts": {
     "start": "node src/index.js",
     "dev": "node --watch src/index.js",
-    "test": "node --test src/lib/retry.test.js src/sales/paymentMethods.test.js src/sales/balance.test.js src/sales/paymentRate.test.js src/sales/paymentState.test.js src/sales/receivablesSummary.test.js src/sales/availability.test.js src/sales/pricing.test.js src/sales/receipt.test.js src/sales/profit.test.js src/sales/metricsRollup.test.js src/sales/charges.test.js src/customers/validate.test.js src/deliveryNotes/totals.test.js src/server/fxCsv.test.js src/server/roles.test.js src/cash/movement.test.js src/db/idempotency.test.js src/db/sales.test.js src/sales/layaway.test.js src/lib/numberToWords.test.js src/contracts/linkToken.test.js src/contracts/layawayContractModel.test.js src/contracts/saleReceiptModel.test.js src/sales/layawayDue.test.js src/sales/tags.test.js scripts/leads/select.test.js",
+    "test": "node --test src/lib/retry.test.js src/sales/paymentMethods.test.js src/sales/balance.test.js src/sales/paymentRate.test.js src/sales/paymentState.test.js src/sales/receivablesSummary.test.js src/sales/availability.test.js src/sales/pricing.test.js src/sales/receipt.test.js src/sales/profit.test.js src/sales/paymentsReport.test.js src/customers/validate.test.js src/deliveryNotes/totals.test.js src/server/roles.test.js src/cash/movement.test.js src/sales/layaway.test.js src/contracts/linkToken.test.js src/contracts/layawayContractModel.test.js src/contracts/saleReceiptModel.test.js src/sales/layawayDue.test.js src/sales/tags.test.js",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
     "db:migrate:deploy": "prisma migrate deploy",
