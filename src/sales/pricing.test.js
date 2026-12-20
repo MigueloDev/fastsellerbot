@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { pickTierPrice, qtyByProduct } from './pricing.js'
+import { bsLineToUsd, pickTierPrice, qtyByProduct } from './pricing.js'
+import { round2, settleCreditUsd, isSettled, balanceUsdOf, PAYMENT_TOLERANCE } from './balance.js'
 
 const tiers = [
   { ref: 'REF_USD', minQty: 1, amount: 28.19, active: true },
@@ -44,6 +45,34 @@ describe('pickTierPrice', () => {
       pickTierPrice([{ ref: 'REF_USD', minQty: 5, amount: 10, active: true }], 'REF_USD', 3),
       null,
     )
+  })
+})
+
+describe('bsLineToUsd', () => {
+  it('pagar 50 u a 5000 Bs con la misma tasa cierra la venta', () => {
+    const rate = 100.37
+    const qty = 50
+    const unitBs = 5000
+    const priced = bsLineToUsd(unitBs, qty, rate)
+    assert.ok(priced)
+    // unit redondeado × qty se pasa de la tolerancia; el subtotal va desde Bs.
+    assert.ok(Math.abs(round2(priced.unitPriceUsd * qty) - priced.subtotalUsd) > PAYMENT_TOLERANCE)
+
+    const paidBs = unitBs * qty
+    const rawAmountUsd = round2(paidBs / rate)
+    const credited = settleCreditUsd(rawAmountUsd, priced.subtotalUsd)
+    const remaining = balanceUsdOf({
+      totalUsd: priced.subtotalUsd,
+      payments: [{ amountUsd: credited }],
+    })
+    assert.equal(remaining, 0)
+    assert.equal(isSettled(remaining), true)
+  })
+
+  it('rechaza montos o tasa no positivos', () => {
+    assert.equal(bsLineToUsd(0, 1, 100), null)
+    assert.equal(bsLineToUsd(5000, 0, 100), null)
+    assert.equal(bsLineToUsd(5000, 1, 0), null)
   })
 })
 

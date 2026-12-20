@@ -5,6 +5,7 @@
  * La qty es la suma de todas las líneas del mismo producto en la venta
  * (variantes incluidas).
  */
+import { round2 } from './balance.js'
 
 /**
  * @param {Array<{ ref: string, amount: number|string|{toNumber?:()=>number}, minQty?: number, active?: boolean }>} prices
@@ -25,6 +26,27 @@ export function pickTierPrice(prices, ref, qty) {
     if ((cur.minQty ?? 1) > (best.minQty ?? 1)) best = cur
   }
   return toAmount(best.amount)
+}
+
+/**
+ * Convierte una línea con precio promo en Bs a USD.
+ * `subtotalUsd` sale de Bs×qty/rate (no de unit×qty) para que el residuo
+ * de redondeo no crezca con la cantidad y un pago inmediato cierre la venta.
+ *
+ * @param {number|string} unitPriceBs
+ * @param {number} quantity
+ * @param {number} rate tasa BCV ya redondeada a 2 dp
+ * @returns {{ unitPriceUsd: number, subtotalUsd: number }|null}
+ */
+export function bsLineToUsd(unitPriceBs, quantity, rate) {
+  const bs = Number(unitPriceBs)
+  const qty = Number(quantity)
+  const r = Number(rate)
+  if (!(bs > 0) || !Number.isInteger(qty) || qty < 1 || !(r > 0)) return null
+  return {
+    unitPriceUsd: round2(bs / r),
+    subtotalUsd: round2((bs * qty) / r),
+  }
 }
 
 /**

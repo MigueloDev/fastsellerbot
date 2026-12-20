@@ -12,6 +12,8 @@ const saleItemSchema = {
     // Opcional: override manual del precio unitario (USD según priceRef).
     // Sin él, el backend elige el nivel ProductPrice.minQty por qty agregada.
     unitPriceUsd: { type: 'number', exclusiveMinimum: 0 },
+    // Precio promo en Bs (solo REF_BS). El backend lo pasa a USD con la BCV live.
+    unitPriceBs: { type: 'number', exclusiveMinimum: 0 },
   },
 }
 
