@@ -353,6 +353,7 @@ model SaleItem {
   variantId    String?         @map("variant_id")
   quantity     Int
   unitPriceUsd Decimal         @db.Decimal(12, 2) @map("unit_price_usd") // snapshot según priceRef
+  unitPriceBs  Decimal?        @db.Decimal(14, 2) @map("unit_price_bs") // promo en Bs; null si el precio salió del catálogo o de unitPriceUsd
   unitCostUsd  Decimal?        @db.Decimal(12, 2) @map("unit_cost_usd") // snapshot Product.purchasePriceUsd al crear/editar
   subtotalUsd  Decimal         @db.Decimal(12, 2) @map("subtotal_usd")
   sale         Sale            @relation(fields: [saleId], references: [id])

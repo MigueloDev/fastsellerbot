@@ -1,7 +1,7 @@
 import { prisma } from './client.js'
 import { csvIn } from './sales.js'
 import { saleTagFilter, tagIdsFromCsv } from '../sales/tags.js'
-import { balanceUsdOf, round2 } from '../sales/balance.js'
+import { balanceUsdOf, remainingFixedBs, round2 } from '../sales/balance.js'
 import { paymentStateOf } from '../sales/paymentState.js'
 import { fxAvailability, expectedUsdt } from '../sales/profit.js'
 import { chargesTotals } from '../sales/charges.js'
@@ -123,6 +123,9 @@ export async function getSalesReport({
     readRate('BCV'),
   ])
 
+  const rate = bsRate && bsRate.rate > 0 ? bsRate : null
+  const rate2 = rate ? round2(rate.rate) : null
+
   let sales = rows.map((sale) => {
     const totalUsd = toNum(sale.totalUsd)
     const collectedUsd = round2(
@@ -160,6 +163,12 @@ export async function getSalesReport({
           )
         : null,
       balanceUsd: balanceUsdOf({ totalUsd, payments: sale.payments }),
+      balanceBs: (() => {
+        const usdBal = balanceUsdOf({ totalUsd, payments: sale.payments })
+        const fixed = remainingFixedBs(sale, rate2)
+        if (fixed != null) return sale.status === 'PAGADA' ? 0 : fixed
+        return rate2 != null ? round2(usdBal * rate2) : null
+      })(),
       paymentsCount,
       paymentState: paymentStateOf({ status: sale.status, paymentsCount }),
       note: sale.note,
@@ -188,8 +197,6 @@ export async function getSalesReport({
   // When filtering by paymentState, cash collected-in-range still uses the
   // period aggregate (may include payments on sales outside the filtered set).
   const collectedUsd = round2(toNum(collectedAgg._sum.amountUsd))
-  const rate = bsRate && bsRate.rate > 0 ? bsRate : null
-  const rate2 = rate ? round2(rate.rate) : null
 
   return {
     period: { from: from?.toISOString() ?? null, to: to?.toISOString() ?? null },
@@ -216,7 +223,9 @@ export async function getSalesReport({
       expensesUsd,
       totalBs: rate2 != null ? round2(totalUsd * rate2) : null,
       collectedBs: rate2 != null ? round2(collectedUsd * rate2) : null,
-      balanceBs: rate2 != null ? round2(balanceUsd * rate2) : null,
+      balanceBs: live.every((s) => s.balanceBs != null)
+        ? round2(live.reduce((sum, s) => sum + s.balanceBs, 0))
+        : null,
       bsRate: rate2 != null ? { rate: rate2, fetchedAt: rate.fetchedAt } : null,
     },
     byPriceRef: summarizeByPriceRef(live),

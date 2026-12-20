@@ -37,25 +37,84 @@ export function settleCreditUsd(amountUsd, balance) {
   return amountUsd
 }
 
+/** Centavos de Bs: el restante de una promo se cobra en bolívares exactos. */
+export const BS_BALANCE_TOLERANCE = 0.01
+
+/**
+ * Deuda en Bs fijos cuando TODAS las líneas tienen precio promo.
+ * Una línea de catálogo deja el saldo en el camino USD × tasa.
+ * Cargos cobrados al cliente se suman a la tasa recibida.
+ *
+ * @param {{ items?: Array<{ unitPriceBs?: *, quantity?: * }>, charges?: Array<{ billedToCustomer?: boolean, amountUsd?: * }>, payments?: Array<{ currency?: string, amount?: *, amountUsd?: *, rateUsed?: * }> }} sale
+ * @param {number|null} [rate] BCV a 2 dp; hace falta si hay cargo en USD o un abono en USD
+ * @returns {number|null}
+ */
+export function remainingFixedBs(sale, rate = null) {
+  const items = sale.items ?? []
+  if (items.length === 0) return null
+  let debt = 0
+  for (const it of items) {
+    if (it?.unitPriceBs == null) return null
+    const unit = toNum(it.unitPriceBs)
+    const qty = Number(it.quantity)
+    if (!(unit > 0) || !(qty > 0)) return null
+    debt += unit * qty
+  }
+  debt = round2(debt)
+
+  let billedUsd = 0
+  for (const c of sale.charges ?? []) {
+    if (c?.billedToCustomer) billedUsd += toNum(c.amountUsd)
+  }
+  billedUsd = round2(billedUsd)
+  if (billedUsd > 0) {
+    if (!(rate > 0)) return null
+    debt = round2(debt + round2(billedUsd * rate))
+  }
+
+  let paid = 0
+  for (const p of sale.payments ?? []) {
+    if (p?.currency === 'BS') {
+      paid += toNum(p.amount)
+      continue
+    }
+    const payRate = p?.rateUsed != null ? toNum(p.rateUsed) : rate
+    if (!(payRate > 0)) return null
+    paid += toNum(p.amountUsd) * payRate
+  }
+  return round2(debt - paid)
+}
+
 /**
  * Punto único de saldos para lista, detalle, pago y receivables.
  * Lazy-import de rates para que los tests de dominio no toquen Redis.
- * @param {{ totalUsd: *, payments?: *[] }} sale
+ * @param {{ totalUsd: *, payments?: *[], items?: *[], charges?: *[] }} sale
  * @param {(source: string) => Promise<{ rate: number, fetchedAt: string }|null>} [readRateFn]
- * @returns {Promise<{ balanceUsd: number, balanceBs: number|null, bsRate: { rate: number, fetchedAt: string }|null }>}
+ * @returns {Promise<{ balanceUsd: number, balanceBs: number|null, bsRate: { rate: number, fetchedAt: string }|null, debtInBs: boolean }>}
  */
 export async function balanceView(sale, readRateFn) {
   const balanceUsd = balanceUsdOf(sale)
   const readRate = readRateFn ?? (await import('../rates/store.js')).readRate
   const bsRate = await readRate('BCV')
-  if (!bsRate || !(bsRate.rate > 0)) {
-    return { balanceUsd, balanceBs: null, bsRate: null }
+  const rate = bsRate && bsRate.rate > 0 ? round2(bsRate.rate) : null
+  const quote = rate != null ? { rate, fetchedAt: bsRate.fetchedAt } : null
+  const fixedBs = remainingFixedBs(sale, rate)
+  if (fixedBs != null) {
+    return {
+      balanceUsd,
+      balanceBs: isSettled(balanceUsd) ? 0 : fixedBs,
+      bsRate: quote,
+      debtInBs: true,
+    }
   }
-  const rate = round2(bsRate.rate)
+  if (rate == null) {
+    return { balanceUsd, balanceBs: null, bsRate: null, debtInBs: false }
+  }
   return {
     balanceUsd,
     balanceBs: round2(balanceUsd * rate),
-    bsRate: { rate, fetchedAt: bsRate.fetchedAt },
+    bsRate: quote,
+    debtInBs: false,
   }
 }
 

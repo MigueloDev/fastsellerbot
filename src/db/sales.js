@@ -5,11 +5,13 @@ import { parsePaidAt, resolvePaymentQuote } from '../sales/paymentRate.js'
 import {
   balanceUsdOf,
   isSettled,
+  remainingFixedBs,
   round2,
   settleCreditUsd,
+  BS_BALANCE_TOLERANCE,
   PAYMENT_TOLERANCE,
 } from '../sales/balance.js'
-import { pickTierPrice, qtyByProduct } from '../sales/pricing.js'
+import { bsLineToUsd, pickTierPrice, qtyByProduct } from '../sales/pricing.js'
 import { saleProfitOf } from '../sales/profit.js'
 import { chargesTotals, normalizeCharge, normalizeDelivery } from '../sales/charges.js'
 import { layawaySchedule, layawayTermsError, normalizeLayaway } from '../sales/layaway.js'
@@ -62,6 +64,7 @@ function serializeSale(row) {
   const items = (row.items ?? []).map((it) => ({
     ...it,
     unitPriceUsd: toNum(it.unitPriceUsd),
+    unitPriceBs: it.unitPriceBs != null ? toNum(it.unitPriceBs) : null,
     unitCostUsd: it.unitCostUsd != null ? toNum(it.unitCostUsd) : null,
     subtotalUsd: toNum(it.subtotalUsd),
   }))
@@ -116,11 +119,24 @@ function parseLayaway(raw, totalUsd, customer) {
 }
 
 /**
+ * Misma BCV live redondeada que `addPayment` usa al cobrar.
+ * @returns {Promise<number>}
+ */
+async function liveBcvRate() {
+  const quote = await readRate('BCV')
+  if (!quote || !(quote.rate > 0)) {
+    throw new SaleError(422, 'Sin tasa BCV para convertir el precio en Bs')
+  }
+  return round2(quote.rate)
+}
+
+/**
  * @param {any} tx
  * @param {'REF_USD'|'REF_BS'} priceRef
- * @param {Array<{productId:string, variantId?:string|null, quantity:number, unitPriceUsd?:number}>} items
+ * @param {Array<{productId:string, variantId?:string|null, quantity:number, unitPriceUsd?:number, unitPriceBs?:number}>} items
+ * @param {number|null} [bcvRate] tasa live; obligatoria si algún ítem trae unitPriceBs
  */
-async function resolveSaleItems(tx, priceRef, items) {
+async function resolveSaleItems(tx, priceRef, items, bcvRate = null) {
   const totalsByProduct = qtyByProduct(items)
   const resolved = []
   for (const raw of items) {
@@ -155,12 +171,34 @@ async function resolveSaleItems(tx, priceRef, items) {
     }
 
     let unitPriceUsd
-    if (raw.unitPriceUsd != null) {
+    let unitPriceBs = null
+    let subtotalUsd
+    if (raw.unitPriceBs != null) {
+      if (raw.unitPriceUsd != null) {
+        throw new SaleError(422, 'No se puede enviar unitPriceUsd y unitPriceBs a la vez')
+      }
+      if (priceRef !== 'REF_BS') {
+        throw new SaleError(422, 'unitPriceBs solo aplica con priceRef REF_BS')
+      }
+      const bs = Number(raw.unitPriceBs)
+      if (!Number.isFinite(bs) || !(bs > 0)) {
+        throw new SaleError(422, 'unitPriceBs debe ser > 0')
+      }
+      if (!(bcvRate > 0)) {
+        throw new SaleError(422, 'Sin tasa BCV para convertir el precio en Bs')
+      }
+      const priced = bsLineToUsd(bs, quantity, bcvRate)
+      if (!priced) throw new SaleError(422, 'unitPriceBs debe ser > 0')
+      unitPriceUsd = priced.unitPriceUsd
+      unitPriceBs = round2(bs)
+      subtotalUsd = priced.subtotalUsd
+    } else if (raw.unitPriceUsd != null) {
       const override = Number(raw.unitPriceUsd)
       if (!Number.isFinite(override) || !(override > 0)) {
         throw new SaleError(422, 'unitPriceUsd debe ser > 0')
       }
       unitPriceUsd = round2(override)
+      subtotalUsd = round2(unitPriceUsd * quantity)
     } else {
       const tierQty = totalsByProduct.get(productId) ?? quantity
       const amount = pickTierPrice(product.prices, priceRef, tierQty)
@@ -168,6 +206,7 @@ async function resolveSaleItems(tx, priceRef, items) {
         throw new SaleError(422, `Sin precio ${priceRef} para ${product.name}`)
       }
       unitPriceUsd = round2(amount)
+      subtotalUsd = round2(unitPriceUsd * quantity)
     }
 
     const purchaseCost = toNum(product.purchasePriceUsd)
@@ -179,8 +218,7 @@ async function resolveSaleItems(tx, priceRef, items) {
     }
     const unitCostUsd = round2(purchaseCost)
 
-    const subtotalUsd = round2(unitPriceUsd * quantity)
-    resolved.push({ productId, variantId, quantity, unitPriceUsd, unitCostUsd, subtotalUsd })
+    resolved.push({ productId, variantId, quantity, unitPriceUsd, unitPriceBs, unitCostUsd, subtotalUsd })
   }
   return resolved
 }
@@ -238,7 +276,7 @@ function assertSaleInput({ customerId, priceRef, items }) {
 }
 
 /**
- * @param {{ clientId?: string|null, customerId: string, priceRef: 'REF_USD'|'REF_BS', items: Array<{productId:string, variantId?:string|null, quantity:number, unitPriceUsd?:number}>, note?: string|null, agentName?: string|null, sellerId?: string|null }} input
+ * @param {{ clientId?: string|null, customerId: string, priceRef: 'REF_USD'|'REF_BS', items: Array<{productId:string, variantId?:string|null, quantity:number, unitPriceUsd?:number, unitPriceBs?:number}>, note?: string|null, agentName?: string|null, sellerId?: string|null }} input
  */
 export async function createSale(input) {
   const {
@@ -255,6 +293,11 @@ export async function createSale(input) {
   } = input
   assertSaleInput({ customerId, priceRef, items })
   const extras = parseSaleExtras(delivery ?? null, charges ?? [])
+  // Una sola lectura: todas las líneas Bs de esta venta usan la misma tasa.
+  const bcvRate =
+    priceRef === 'REF_BS' && items.some((it) => it?.unitPriceBs != null)
+      ? await liveBcvRate()
+      : null
 
   const sale = await prisma.$transaction(async (tx) => {
     const customer = await tx.customer.findUnique({ where: { id: customerId } })
@@ -262,7 +305,7 @@ export async function createSale(input) {
       throw new SaleError(422, 'Cliente no encontrado o inactivo')
     }
 
-    const resolved = await resolveSaleItems(tx, priceRef, items)
+    const resolved = await resolveSaleItems(tx, priceRef, items, bcvRate)
     const totalUsd = saleTotalOf(resolved, extras.charges)
     const layaway = parseLayaway(layawayInput ?? null, totalUsd, customer)
 
@@ -289,6 +332,7 @@ export async function createSale(input) {
             variantId: it.variantId,
             quantity: it.quantity,
             unitPriceUsd: it.unitPriceUsd,
+            unitPriceBs: it.unitPriceBs,
             unitCostUsd: it.unitCostUsd,
             subtotalUsd: it.subtotalUsd,
           })),
@@ -320,12 +364,16 @@ export async function findSaleByClientId(clientId) {
  * Corrige venta PENDIENTE, sin pagos y sin entregar. Solo cambia la reserva:
  * no hay movimientos que reescribir porque el stock aún no salió.
  * @param {string} saleId
- * @param {{ customerId: string, priceRef: 'REF_USD'|'REF_BS', items: Array<{productId:string, variantId?:string|null, quantity:number, unitPriceUsd?:number}>, note?: string|null, agentName?: string|null }} input
+ * @param {{ customerId: string, priceRef: 'REF_USD'|'REF_BS', items: Array<{productId:string, variantId?:string|null, quantity:number, unitPriceUsd?:number, unitPriceBs?:number}>, note?: string|null, agentName?: string|null }} input
  */
 export async function updateSale(saleId, input) {
   const { customerId, priceRef, items, note = null, agentName = null, delivery, charges, layaway: layawayInput } = input
   assertSaleInput({ customerId, priceRef, items })
   const extras = parseSaleExtras(delivery, charges)
+  const bcvRate =
+    priceRef === 'REF_BS' && items.some((it) => it?.unitPriceBs != null)
+      ? await liveBcvRate()
+      : null
 
   const sale = await prisma.$transaction(async (tx) => {
     const current = await tx.sale.findUnique({
@@ -355,7 +403,7 @@ export async function updateSale(saleId, input) {
       throw new SaleError(422, 'Cliente no encontrado o inactivo')
     }
 
-    const resolved = await resolveSaleItems(tx, priceRef, items)
+    const resolved = await resolveSaleItems(tx, priceRef, items, bcvRate)
     const totalUsd = saleTotalOf(resolved, extras.charges ?? current.charges)
     const layaway = parseLayaway(layawayInput, totalUsd, customer)
 
@@ -387,6 +435,7 @@ export async function updateSale(saleId, input) {
             variantId: it.variantId,
             quantity: it.quantity,
             unitPriceUsd: it.unitPriceUsd,
+            unitPriceBs: it.unitPriceBs,
             unitCostUsd: it.unitCostUsd,
             subtotalUsd: it.subtotalUsd,
           })),
@@ -553,21 +602,46 @@ export async function addPayment(saleId, input) {
   const sale = await prisma.$transaction(async (tx) => {
     const current = await tx.sale.findUnique({
       where: { id: saleId },
-      include: { payments: true },
+      include: { payments: true, items: true, charges: true },
     })
     if (!current) throw new SaleError(404, 'Venta no encontrada')
     if (current.status === 'ANULADA') throw new SaleError(422, 'Venta anulada')
     if (current.status === 'PAGADA') throw new SaleError(422, 'Venta ya está pagada')
 
-    const balance = balanceUsdOf(serializeSale(current))
-    if (rawAmountUsd - balance > PAYMENT_TOLERANCE) {
-      throw new SaleError(
-        422,
-        `Pago excede el saldo (saldo $${balance.toFixed(2)}, pago $${rawAmountUsd.toFixed(2)})`,
-      )
+    const serialized = serializeSale(current)
+    const balance = balanceUsdOf(serialized)
+    const fixedRemaining = remainingFixedBs(serialized, rateUsed)
+    let amountUsd
+    if (currency === 'BS' && fixedRemaining != null) {
+      const paidBs = round2(amount)
+      if (paidBs - fixedRemaining > BS_BALANCE_TOLERANCE) {
+        throw new SaleError(
+          422,
+          `Pago excede el saldo (saldo Bs ${fixedRemaining.toFixed(2)}, pago Bs ${paidBs.toFixed(2)})`,
+        )
+      }
+      // ponytail: si los Bs cubren la deuda fija, el libro USD se cierra aunque la tasa se haya movido. El efectivo registra los Bs reales; amountUsd absorbe la diferencia.
+      if (fixedRemaining - paidBs <= BS_BALANCE_TOLERANCE) {
+        amountUsd = balance
+      } else {
+        if (rawAmountUsd - balance > PAYMENT_TOLERANCE) {
+          throw new SaleError(
+            422,
+            `Pago excede el saldo (saldo $${balance.toFixed(2)}, pago $${rawAmountUsd.toFixed(2)})`,
+          )
+        }
+        amountUsd = settleCreditUsd(rawAmountUsd, balance)
+      }
+    } else {
+      if (rawAmountUsd - balance > PAYMENT_TOLERANCE) {
+        throw new SaleError(
+          422,
+          `Pago excede el saldo (saldo $${balance.toFixed(2)}, pago $${rawAmountUsd.toFixed(2)})`,
+        )
+      }
+      // ponytail: absorbe ≤$0.10 de redondeo Bs→USD para libro en $0 exacto
+      amountUsd = settleCreditUsd(rawAmountUsd, balance)
     }
-    // ponytail: absorbe ≤$0.10 de redondeo Bs→USD para libro en $0 exacto
-    const amountUsd = settleCreditUsd(rawAmountUsd, balance)
 
     const account = await tx.cashAccount.findUnique({ where: { id: accountId } })
     assertAccountForPayment(account, currency)

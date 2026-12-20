@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import {
   round2,
   balanceUsdOf,
+  balanceView,
+  remainingFixedBs,
   isSettled,
   settleCreditUsd,
   PAYMENT_TOLERANCE,
@@ -72,5 +74,38 @@ describe('balance', () => {
 
   it('settleCreditUsd no absorbe overpay > tolerancia', () => {
     assert.equal(settleCreditUsd(36.2, 36), 36.2)
+  })
+
+  it('promo en Bs: el restante es el precio fijo, no USD × tasa', async () => {
+    const sale = {
+      totalUsd: 128.77,
+      items: [{ unitPriceBs: 122000, quantity: 1 }],
+      charges: [],
+      payments: [],
+    }
+    assert.equal(remainingFixedBs(sale, 947.4), 122000)
+    assert.equal(round2(128.77 * 947.4), 121996.7)
+    const view = await balanceView(sale, async () => ({
+      rate: 947.4,
+      fetchedAt: '2026-12-20T00:00:00.000Z',
+    }))
+    assert.equal(view.debtInBs, true)
+    assert.equal(view.balanceBs, 122000)
+    assert.equal(view.balanceUsd, 128.77)
+  })
+
+  it('abono en Bs baja el restante fijo y una línea sin promo no', async () => {
+    const partial = remainingFixedBs(
+      {
+        items: [{ unitPriceBs: 50000, quantity: 2 }],
+        payments: [{ currency: 'BS', amount: 40000, amountUsd: 42.22 }],
+      },
+      947.4,
+    )
+    assert.equal(partial, 60000)
+    assert.equal(
+      remainingFixedBs({ items: [{ unitPriceBs: null, quantity: 1 }], payments: [] }, 947.4),
+      null,
+    )
   })
 })
