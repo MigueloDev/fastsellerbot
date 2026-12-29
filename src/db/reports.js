@@ -1,12 +1,21 @@
 import { prisma } from './client.js'
 import { csvIn } from './sales.js'
+import { getCommittedQuantities } from './stock.js'
 import { saleTagFilter, tagIdsFromCsv } from '../sales/tags.js'
 import { balanceUsdOf, remainingFixedBs, round2 } from '../sales/balance.js'
 import { paymentStateOf } from '../sales/paymentState.js'
-import { fxAvailability, expectedUsdt } from '../sales/profit.js'
+import { fxAvailability, expectedUsdt, paymentCurrencyTotals, saleProfitOf } from '../sales/profit.js'
 import { chargesTotals } from '../sales/charges.js'
 import { PAYMENT_METHOD_KEYS, summarizeByMethod } from '../sales/paymentMethods.js'
 import { mapPaymentPurchases, paymentsReportWhere } from '../sales/paymentsReport.js'
+import {
+  idsFromCsv,
+  itemMatchesProduct,
+  remainingByLevel,
+  saleHasProduct,
+  summarizeByProduct,
+  summarizeProfit,
+} from '../sales/salesReport.js'
 import { readRate } from '../rates/store.js'
 
 export class ReportError extends Error {
@@ -59,7 +68,7 @@ function dateWhere({ from, to }, field = 'createdAt') {
  * Con esos filtros, cada venta y los totales traen `collectedFilteredUsd`
  * (solo pagos que cumplen el filtro); sin filtro es `null`.
  *
- * @param {{ from?: Date, to?: Date, status?: string, delivery?: string, deliveryType?: string, customerId?: string, paymentState?: string, method?: string, accountId?: string, tagId?: string }} filters
+ * @param {{ from?: Date, to?: Date, status?: string, delivery?: string, deliveryType?: string, customerId?: string, paymentState?: string, method?: string, accountId?: string, tagId?: string, productId?: string, variantId?: string }} filters
  */
 export async function getSalesReport({
   from,
@@ -72,6 +81,8 @@ export async function getSalesReport({
   method,
   accountId,
   tagId,
+  productId,
+  variantId,
 } = {}) {
   /** @type {any} */
   const where = { ...dateWhere({ from, to }) }
@@ -94,8 +105,18 @@ export async function getSalesReport({
   if (customerId) where.customerId = customerId
   const tags = saleTagFilter(tagIdsFromCsv(tagId))
   if (tags) where.saleTags = tags
+  const productIds = idsFromCsv(productId)
+  const variantIds = idsFromCsv(variantId)
+  if (productIds.length > 0 || variantIds.length > 0) {
+    where.items = {
+      some: {
+        ...(productIds.length > 0 ? { productId: { in: productIds } } : {}),
+        ...(variantIds.length > 0 ? { variantId: { in: variantIds } } : {}),
+      },
+    }
+  }
 
-  const [rows, collectedAgg, bsRate] = await Promise.all([
+  const [rows, collectedAgg, collectedByCurrency, bsRate] = await Promise.all([
     prisma.sale.findMany({
       where,
       include: {
@@ -108,6 +129,7 @@ export async function getSalesReport({
         },
         charges: true,
         payments: { orderBy: { paidAt: 'asc' } },
+        currencyPurchaseAllocations: true,
       },
       orderBy: { createdAt: 'desc' },
     }),
@@ -119,6 +141,15 @@ export async function getSalesReport({
       },
       _count: { _all: true },
       _sum: { amountUsd: true },
+    }),
+    prisma.payment.groupBy({
+      by: ['currency'],
+      where: {
+        sale: { status: { not: 'ANULADA' } },
+        ...dateWhere({ from, to }, 'paidAt'),
+        ...paymentWhere,
+      },
+      _sum: { amount: true, amountUsd: true },
     }),
     readRate('BCV'),
   ])
@@ -132,6 +163,13 @@ export async function getSalesReport({
       sale.payments.reduce((sum, p) => sum + toNum(p.amountUsd), 0),
     )
     const paymentsCount = sale.payments.length
+    const profit = saleProfitOf({
+      totalUsd,
+      items: sale.items,
+      charges: sale.charges,
+    })
+    const fx = fxAvailability(sale.payments, sale.currencyPurchaseAllocations)
+    const paid = paymentCurrencyTotals(sale.payments)
     return {
       id: sale.id,
       createdAt: sale.createdAt,
@@ -151,7 +189,16 @@ export async function getSalesReport({
         variantName: it.variant?.name ?? null,
         quantity: it.quantity,
         unitPriceUsd: toNum(it.unitPriceUsd),
+        unitCostUsd: it.unitCostUsd != null ? toNum(it.unitCostUsd) : null,
         subtotalUsd: toNum(it.subtotalUsd),
+      })),
+      payments: sale.payments.map((p) => ({
+        id: p.id,
+        paidAt: p.paidAt,
+        method: p.method,
+        currency: p.currency,
+        amount: toNum(p.amount),
+        amountUsd: toNum(p.amountUsd),
       })),
       totalUsd,
       collectedUsd,
@@ -162,6 +209,15 @@ export async function getSalesReport({
               .reduce((sum, p) => sum + toNum(p.amountUsd), 0),
           )
         : null,
+      usdCollected: paid.usdCollected,
+      bsCollected: paid.bsSpent,
+      usdtReceived: fx.usdtReceived,
+      bsConverted: fx.bsConverted,
+      bsPending: fx.bsAvailable,
+      fxProfitUsd: profitFromAllocs(sale.currencyPurchaseAllocations),
+      costUsd: profit.costUsd,
+      profitUsd: profit.profitUsd,
+      marginPct: profit.marginPct,
       balanceUsd: balanceUsdOf({ totalUsd, payments: sale.payments }),
       balanceBs: (() => {
         const usdBal = balanceUsdOf({ totalUsd, payments: sale.payments })
@@ -186,14 +242,50 @@ export async function getSalesReport({
     }
   }
 
+  if (productIds.length > 0 || variantIds.length > 0) {
+    sales = sales.filter((s) => saleHasProduct(s, productIds, variantIds))
+  }
+
   const live = sales.filter((s) => s.status !== 'ANULADA')
+  const productFilterOn = productIds.length > 0 || variantIds.length > 0
+  const liveForProducts = productFilterOn
+    ? live.map((s) => ({
+        ...s,
+        items: s.items.filter((it) => itemMatchesProduct(it, productIds, variantIds)),
+      }))
+    : live
   const totalUsd = round2(live.reduce((sum, s) => sum + s.totalUsd, 0))
   const balanceUsd = round2(live.reduce((sum, s) => sum + s.balanceUsd, 0))
   const expensesUsd = round2(live.reduce((sum, s) => sum + s.expensesUsd, 0))
-  const unitsSold = live.reduce(
+  const unitsSold = liveForProducts.reduce(
     (sum, s) => sum + s.items.reduce((n, it) => n + it.quantity, 0),
     0,
   )
+  const profit = summarizeProfit(live)
+  const usdCollected = round2(live.reduce((sum, s) => sum + s.usdCollected, 0))
+  const bsCollected = round2(live.reduce((sum, s) => sum + s.bsCollected, 0))
+  const usdtReceived = Math.round(
+    live.reduce((sum, s) => sum + s.usdtReceived, 0) * 1e6,
+  ) / 1e6
+  const collectedUsdCash = round2(
+    toNum(collectedByCurrency.find((r) => r.currency === 'USD')?._sum.amountUsd),
+  )
+  const collectedBsCash = round2(
+    toNum(collectedByCurrency.find((r) => r.currency === 'BS')?._sum.amount),
+  )
+  const soldProductIds = [
+    ...new Set(liveForProducts.flatMap((s) => s.items.map((it) => it.productId))),
+  ]
+  const [stockLevels, committed] = soldProductIds.length
+    ? await Promise.all([
+        prisma.stockLevel.findMany({
+          where: { productId: { in: soldProductIds } },
+          select: { productId: true, variantId: true, quantity: true },
+        }),
+        getCommittedQuantities(),
+      ])
+    : [[], new Map()]
+  const remaining = remainingByLevel(stockLevels, committed)
   // When filtering by paymentState, cash collected-in-range still uses the
   // period aggregate (may include payments on sales outside the filtered set).
   const collectedUsd = round2(toNum(collectedAgg._sum.amountUsd))
@@ -208,6 +300,8 @@ export async function getSalesReport({
       paymentState: paymentState ?? null,
       method: method ?? null,
       accountId: accountId ?? null,
+      productId: productId ?? null,
+      variantId: variantId ?? null,
     },
     totals: {
       count: live.length,
@@ -219,6 +313,13 @@ export async function getSalesReport({
       collectedFilteredUsd: hasPaymentFilter
         ? round2(live.reduce((sum, s) => sum + s.collectedFilteredUsd, 0))
         : null,
+      collectedUsdCash,
+      collectedBsCash,
+      usdCollected,
+      bsCollected,
+      usdtReceived,
+      profitUsd: profit.profitUsd,
+      profitUnknownCount: profit.unknownCount,
       balanceUsd,
       expensesUsd,
       totalBs: rate2 != null ? round2(totalUsd * rate2) : null,
@@ -231,7 +332,7 @@ export async function getSalesReport({
     byPriceRef: summarizeByPriceRef(live),
     byDelivery: summarizeByDelivery(live),
     byPaymentState: summarizeByPaymentState(live),
-    byProduct: summarizeByProduct(live),
+    byProduct: summarizeByProduct(liveForProducts, remaining),
     sales,
   }
 }
@@ -285,31 +386,6 @@ function summarizeByPaymentState(sales) {
     bucket.balanceUsd = round2(bucket.balanceUsd + sale.balanceUsd)
   }
   return out
-}
-
-/** Unidades y facturación por producto/variante, de mayor a menor. */
-function summarizeByProduct(sales) {
-  const map = new Map()
-  for (const sale of sales) {
-    for (const it of sale.items) {
-      const key = `${it.productId}|${it.variantId ?? ''}`
-      const prev = map.get(key)
-      if (prev) {
-        prev.unitsSold += it.quantity
-        prev.revenueUsd = round2(prev.revenueUsd + it.subtotalUsd)
-      } else {
-        map.set(key, {
-          productId: it.productId,
-          productName: it.productName,
-          variantId: it.variantId,
-          variantName: it.variantName,
-          unitsSold: it.quantity,
-          revenueUsd: it.subtotalUsd,
-        })
-      }
-    }
-  }
-  return [...map.values()].sort((a, b) => b.revenueUsd - a.revenueUsd)
 }
 
 // ─────────────────────────────── Reporte de pagos ───────────────────────────────

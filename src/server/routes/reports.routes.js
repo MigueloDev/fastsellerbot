@@ -21,6 +21,8 @@ export default async function reportsRoutes(app) {
           accountId: { type: 'string' },
           // CSV de ids: la venta tiene cualquiera de esas etiquetas.
           tagId: { type: 'string' },
+          productId: { type: 'string' },
+          variantId: { type: 'string' },
         },
       },
     },

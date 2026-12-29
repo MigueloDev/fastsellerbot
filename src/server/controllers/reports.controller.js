@@ -28,8 +28,18 @@ export async function sales(request, reply) {
       reply.status(400).send({ error: range.error })
       return
     }
-    const { status, delivery, deliveryType, customerId, paymentState, method, accountId, tagId } =
-      request.query ?? {}
+    const {
+      status,
+      delivery,
+      deliveryType,
+      customerId,
+      paymentState,
+      method,
+      accountId,
+      tagId,
+      productId,
+      variantId,
+    } = request.query ?? {}
     return await getSalesReport({
       ...range,
       status,
@@ -40,6 +50,8 @@ export async function sales(request, reply) {
       method,
       accountId,
       tagId,
+      productId,
+      variantId,
     })
   } catch (err) {
     if (handleError(err, reply)) return
